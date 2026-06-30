@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>UA Flight Tracker</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}
+</script>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div class="modal" id="infoModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>About this dashboard</h2>
+      <button class="modal-close" id="infoClose" aria-label="Close">✕</button>
+    </div>
+    <p class="muted">A live map, cockpit-instrument, and 3D view of the flight I'm currently on — altitude,
+      speed, heading, route, and weather aloft, updating as we go and broadcast so friends can follow along.</p>
+
+    <h3>Where the data comes from</h3>
+    <p>Everything is pulled from the aircraft's own <b>in-flight entertainment / Wi-Fi system</b> — the
+      same onboard network passengers connect to. A small script onboard reads two of the IFE's internal
+      endpoints (FlightAware position tracks and the FLIFO status feed: altitude, airspeed, ground speed,
+      outside-air temperature, winds) and relays compact snapshots out to this page. No external flight
+      API or paid data source is involved; if the plane's Wi-Fi can't see it, neither can this dashboard.</p>
+    <p class="muted">Updates pause when the in-flight link drops and resume on reconnect; the last good
+      reading stays on screen in the meantime.</p>
+
+    <h3>Built with — open source</h3>
+    <ul>
+      <li><a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a> — 2D map (BSD-2-Clause)</li>
+      <li><a href="https://www.chartjs.org" target="_blank" rel="noopener">Chart.js</a> — profile charts (MIT)</li>
+      <li><a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> — 3D globe &amp; flight path (MIT)</li>
+      <li><a href="https://github.com/vasturiano/three-globe" target="_blank" rel="noopener">three-globe</a> — Blue Marble globe texture (MIT)</li>
+    </ul>
+
+    <h3>Map &amp; geographic data — credits</h3>
+    <ul>
+      <li>Map tiles © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>,
+        data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)</li>
+      <li>Country borders — <a href="https://www.naturalearthdata.com" target="_blank" rel="noopener">Natural Earth</a> (public domain)</li>
+      <li>Globe imagery — NASA <a href="https://visibleearth.nasa.gov/collection/1484/blue-marble" target="_blank" rel="noopener">Blue Marble</a> (public domain)</li>
+      <li>Flight data — FlightAware &amp; FLIFO feeds, via United Wi-Fi's onboard IFE</li>
+    </ul>
+    <p class="muted">A personal, non-commercial hobby project — not affiliated with or endorsed by United Airlines,
+      Panasonic Avionics, or FlightAware.</p>
+  </div>
+</div>
+<aside>
+  <div>
+    <h1><span class="dot" id="liveDot"></span>Flight Tracker
+      <button class="infobtn" id="infoBtn" title="About this dashboard" aria-label="About">?</button></h1>
+    <div class="sub">United Wi-Fi · FlightAware <span id="fresh"></span></div>
+  </div>
+
+  <div class="route">
+    <div class="ap"><div class="code" id="orig">—</div><div class="city" id="origCity"></div></div>
+    <div class="mid"><div class="plane">✈</div><div class="num" id="fnum">UA —</div></div>
+    <div class="ap"><div class="code" id="dest">—</div><div class="city" id="destCity"></div></div>
+  </div>
+
+  <div id="status" class="statusline"><span class="badge err">IDLE</span><span id="statusTxt">Loading…</span></div>
+
+  <div>
+    <div class="prog"><div id="progBar"></div></div>
+    <div class="progmeta"><span id="depTime">—</span><span id="remain">—</span><span id="arrTime">—</span></div>
+  </div>
+
+  <div class="cards">
+    <div class="card"><div class="k">Altitude</div><div class="v" id="cAlt">—<span class="u"> ft</span></div></div>
+    <div class="card"><div class="k">Airspeed</div><div class="v" id="cAs">—<span class="u"> kt</span></div></div>
+    <div class="card"><div class="k">Ground spd</div><div class="v" id="cGs">—<span class="u"> kt</span></div></div>
+    <div class="card"><div class="k">Heading</div><div class="v" id="cHdg">—<span class="u">°</span></div></div>
+    <div class="card"><div class="k">Vert spd</div><div class="v" id="cVs">—<span class="u"> fpm</span></div></div>
+    <div class="card"><div class="k">To go</div><div class="v" id="cToGo">—<span class="u"> min</span></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="info">
+      <h4>Departure</h4>
+      <div class="ln"><span>Gate</span><span id="depGate">—</span></div>
+      <div class="ln"><span>Sched</span><span id="depSched">—</span></div>
+      <div class="ln"><span>Actual</span><span id="depAct">—</span></div>
+    </div>
+    <div class="info">
+      <h4>Arrival</h4>
+      <div class="ln"><span>Gate</span><span id="arrGate">—</span></div>
+      <div class="ln"><span>Sched</span><span id="arrSched">—</span></div>
+      <div class="ln"><span>Est</span><span id="arrEst">—</span></div>
+    </div>
+  </div>
+
+  <div class="info">
+    <h4>Aircraft & conditions</h4>
+    <div class="ln"><span>Type</span><span id="acType">—</span></div>
+    <div class="ln"><span>Registration</span><span id="acReg">—</span></div>
+    <div class="ln"><span>Distance flown</span><span id="acDist">—</span></div>
+    <div class="ln"><span>Outside air temp</span><span id="oat">—</span></div>
+    <div class="ln"><span>Wind</span><span id="wind">—</span></div>
+  </div>
+
+  <div>
+    <label>Altitude color scale</label>
+    <div class="scaleramp"></div>
+    <div class="scalelabels"><span>0</span><span>18k</span><span>36k+ ft</span></div>
+    <div class="hint" style="margin-top:7px">Solid = flown track (colored by altitude) · <span style="color:#6b8299">– – –</span> dashed = planned route · ✈ current position</div>
+  </div>
+
+  <div class="row">
+    <button id="refreshBtn">Refresh now</button>
+    <button class="ghost" id="autoBtn" style="flex:0 0 130px">Auto: ON</button>
+  </div>
+
+  <details>
+    <summary>Off-plane? Load data manually ▾</summary>
+    <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px">
+      <textarea id="paste" placeholder='Paste a GetFlightTracks GraphQL response…'></textarea>
+      <button class="ghost" id="loadPaste">Load pasted track</button>
+      <button class="ghost" id="demoBtn">Load demo flight (SFO→JFK)</button>
+      <div class="hint">Live mode needs <code>server.py</code> running on the aircraft Wi-Fi (browser CORS blocks a direct file:// fetch).</div>
+    </div>
+  </details>
+</aside>
+
+<main>
+  <div class="tabs">
+    <div class="tab active" data-view="mapView">Map &amp; profile</div>
+    <div class="tab" data-view="cockpitView">Cockpit</div>
+    <div class="tab" data-view="threeView">3D path</div>
+  </div>
+
+  <div class="view active" id="mapView">
+    <div id="map"></div>
+    <div class="charts">
+      <div class="chartbox"><h3>Altitude profile (ft)</h3><div class="chartwrap"><canvas id="altChart"></canvas></div></div>
+      <div class="chartbox"><h3>Ground speed (kt) · dashed = current airspeed</h3><div class="chartwrap"><canvas id="spdChart"></canvas></div></div>
+      <div class="chartbox"><h3>Outside air temp (°C)</h3><div class="chartwrap"><canvas id="oatChart"></canvas></div></div>
+      <div class="chartbox"><h3>Wind speed (kt)</h3><div class="chartwrap"><canvas id="windChart"></canvas></div></div>
+    </div>
+  </div>
+
+  <div class="view" id="cockpitView">
+    <div id="cockpit">
+      <div class="panel">
+        <div class="inst"><div class="title" id="tAsi">Airspeed · KT</div><div id="gAsi"></div>
+          <div class="readout" id="rAsi">— <small>TAS</small></div></div>
+        <div class="inst"><div class="title">Attitude</div><div id="gAdi"></div>
+          <div class="readout" id="rAdi">—</div></div>
+        <div class="inst"><div class="title">Altitude · FT</div><div id="gAlt"></div>
+          <div class="readout" id="rAlt">—</div></div>
+        <div class="inst"><div class="title">Heading</div><div id="gHdg"></div>
+          <div class="readout" id="rHdg">—</div></div>
+        <div class="inst"><div class="title">Vertical speed · FPM</div><div id="gVsi"></div>
+          <div class="readout" id="rVsi">—</div></div>
+        <div class="inst"><div class="title">Ground speed · KT</div><div id="gGs"></div>
+          <div class="readout" id="rGs">—</div></div>
+
+        <div class="databox">
+          <div class="grid">
+            <div class="cell"><div class="k">Mach (derived)</div><div class="v" id="dMach">—</div></div>
+            <div class="cell"><div class="k">True airspeed</div><div class="v" id="dTas">—<small> kt</small></div></div>
+            <div class="cell"><div class="k">Outside air temp</div><div class="v" id="dOat">—<small> °C</small></div></div>
+            <div class="cell"><div class="k">Wind</div><div class="v" id="dWind">—</div></div>
+            <div class="cell"><div class="k">Position</div><div class="v" id="dPos" style="font-size:14px">—</div></div>
+            <div class="cell"><div class="k">Head/Tailwind</div><div class="v" id="dHwind">—<small> kt</small></div></div>
+            <div class="cell"><div class="k">Flight path angle</div><div class="v" id="dFpa">—<small> °</small></div></div>
+            <div class="cell"><div class="k">Last update</div><div class="v" id="dUpd" style="font-size:14px">—</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="cockpit-note">
+        Airspeed, altitude, temperature and wind are live FLIFO telemetry; heading and vertical speed are derived
+        from the FlightAware track. <b>Attitude (pitch/bank)</b> is estimated — the feed carries no inertial
+        data, so pitch shows flight-path angle and bank is inferred from turn rate. Mach is computed from TAS and
+        outside-air-temperature. United's airspeed reading is known to be noisy and is sanitized before display.
+      </div>
+    </div>
+  </div>
+
+  <div class="view" id="threeView">
+    <div id="three3d">
+      <div class="three-ui">
+        <button class="ghost" id="t3dReset">Reset view</button>
+        <button class="ghost" id="t3dSpin">Auto-rotate: off</button>
+      </div>
+      <div class="three-legend">
+        <b>3D flight path on globe</b><br>height above surface = altitude (×45 exaggerated)<br>
+        path colored by altitude · white line = planned route<br>
+        country borders · drag to rotate · scroll to zoom
+      </div>
+    </div>
+  </div>
+</main>
+
+<script src="js/util.js"></script>
+<script src="js/map.js"></script>
+<script src="js/flifo.js"></script>
+<script src="js/cockpit.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/data.js"></script>
+<script src="js/app.js"></script>
+<script type="module" src="js/three3d.js"></script>
+</body>
+</html>

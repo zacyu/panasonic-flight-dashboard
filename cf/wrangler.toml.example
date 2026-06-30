@@ -1,0 +1,20 @@
+name = "flight-tracker"
+main = "worker.js"
+compatibility_date = "2024-09-23"
+
+# Static viewer (public/index.html is the minified build from ../build.py).
+# The Worker handles /ingest and /state; all other paths fall through to assets.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# KV holds the live `meta` key (FLIFO + tail, rewritten each cycle) plus the
+# immutable `t0..tN` track chunks. Create your own namespace with:
+#   wrangler kv namespace create FLIGHT
+# then paste the printed id here.
+[[kv_namespaces]]
+binding = "FLIGHT"
+id = "<your-kv-namespace-id>"
+
+# INGEST_TOKEN is a SECRET, not set here. Run:
+#   wrangler secret put INGEST_TOKEN

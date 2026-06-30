@@ -1,0 +1,103 @@
+// map.js — Leaflet map init + flown/planned track rendering. Needs util.js.
+// ---- map ----
+const map=L.map("map",{zoomControl:true,attributionControl:false}).setView([39,-98],4);
+L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",{maxZoom:19,subdomains:"abcd"}).addTo(map);
+layer=L.layerGroup().addTo(map);
+/* Collapse the track to ONE entry per unique clock (timestamps are minute-quantized
+   with several sub-samples sharing a clock). This both de-noises the path and lets us
+   compute ground speed / vertical speed correctly: distance and altitude are accumulated
+   to the last sample of each minute, then differenced across real elapsed time. */
+function reduceTrack(flight){
+  const af=altFactor(flight.trackList||[]);
+  const raw=(flight.trackList||[]).filter(p=>p&&p.latitude!=null&&p.longitude!=null)
+    .map(p=>({lat:p.latitude,lon:p.longitude,clock:p.clock,heading:p.heading,
+      alt:p.altitude==null?null:Math.round(p.altitude*af),
+      oatC:p.oatC,windKt:p.windKt,windDir:p.windDir,asKt:p.asKt}))
+    .sort((a,b)=>(a.clock||0)-(b.clock||0));
+  // cumulative distance over the full-resolution samples
+  let cum=0; const byClock=new Map();
+  for(let i=0;i<raw.length;i++){
+    if(i>0) cum+=haversine(raw[i-1],raw[i]);
+    raw[i].cum=cum;
+    byClock.set(raw[i].clock,raw[i]);   // keep last sample of each minute
+  }
+  const pts=[...byClock.values()].sort((a,b)=>a.clock-b.clock);
+  // per-minute ground speed (kt) and vertical speed (fpm)
+  for(let i=0;i<pts.length;i++){
+    if(i===0){pts[i].gs=null; pts[i].vs=null; continue;}
+    const dt=pts[i].clock-pts[i-1].clock;             // seconds
+    pts[i].gs = dt>0 ? Math.round((pts[i].cum-pts[i-1].cum)/(dt/3600)) : null;
+    pts[i].vs = (dt>0 && pts[i].alt!=null && pts[i-1].alt!=null)
+      ? Math.round((pts[i].alt-pts[i-1].alt)/(dt/60)) : null;
+  }
+  return {pts,total:cum};
+}
+
+function renderTrack(flight){
+  const {pts,total}=reduceTrack(flight);
+  if(!pts.length){ setStatus("err","Flight has no track points"); return; }
+  layer.clearLayers();
+
+  // planned route (planList is [lon,lat] pairs) — drawn faint+dashed beneath the flown track
+  const plan=unwrap((flight.planList||[]).filter(c=>Array.isArray(c)&&c.length>=2).map(c=>[c[1],c[0]]));
+  if(plan.length>1){
+    L.polyline(plan,{color:"#6b8299",weight:2,opacity:.55,dashArray:"6 7"}).addTo(layer);
+    L.circleMarker(plan.at(-1),{radius:4,color:"#6b8299",fillColor:"#0a0e14",fillOpacity:1,weight:2})
+      .bindPopup("Destination (planned)").addTo(layer);
+  }
+
+  // unwrapped flown-track coordinates (continuous across the antimeridian)
+  const flown=unwrap(pts.map(p=>[p.lat,p.lon]));
+  for(let i=0;i<pts.length-1;i++){
+    L.polyline([flown[i],flown[i+1]],{color:altColor(pts[i+1].alt),weight:3,opacity:.9}).addTo(layer);
+  }
+  const latlngs=flown.slice();
+
+  const step=Math.max(1,Math.floor(pts.length/70));
+  pts.forEach((p,i)=>{ if(i%step!==0 && i!==pts.length-1) return;
+    L.circleMarker(flown[i],{radius:2.4,color:altColor(p.alt),fillOpacity:1,weight:0})
+      .bindPopup(`Alt ${p.alt?.toLocaleString()??"—"} ft · GS ${p.gs??"—"} kt<br>HDG ${p.heading??"—"}° · ${hhmm(p.clock)}`)
+      .addTo(layer);
+  });
+
+  const start=pts[0],last=pts.at(-1);
+  L.marker(flown[0],{icon:L.divIcon({className:"",html:'<div style="font-size:15px">◉</div>',iconSize:[15,15]})})
+    .bindPopup("Track start").addTo(layer);
+  const PS=30;   // icon box; anchor at its centre so the plane sits exactly on the position
+  L.marker(flown.at(-1),{icon:L.divIcon({className:"plane-marker",
+    html:`<div class="plane-rot" style="transform:rotate(${last.heading||0}deg)">${PLANE_SVG}</div>`,
+    iconSize:[PS,PS],iconAnchor:[PS/2,PS/2]})})
+    .bindPopup(`<b>Current position</b><br>${last.lat.toFixed(2)}, ${last.lon.toFixed(2)} · HDG ${last.heading??"—"}°`).addTo(layer);
+
+  if(!renderTrack._fitted){
+    const fitPts = plan.length>1 ? plan.concat(latlngs) : latlngs;   // show the whole route, not just flown
+    map.fitBounds(L.latLngBounds(fitPts).pad(0.12)); renderTrack._fitted=true;
+  }
+
+  // last COMPLETE minute (drop a trailing partial bucket that reads artificially low)
+  const lastFull = pts.length>=2 ? pts[pts.length-2] : last;
+
+  STATE.altFt = STATE.altFt ?? last.alt;
+  STATE.hdg = last.heading;
+  STATE.trackGs = lastFull.gs;
+  STATE.vsi = lastFull.vs ?? 0;
+  STATE.lat = last.lat; STATE.lon = last.lon;
+  STATE.distNm = Math.round(total);
+  STATE.lastClock = last.clock;
+
+  $("cHdg").innerHTML=`${last.heading??"—"}<span class="u">°</span>`;
+  $("cVs").innerHTML=`${STATE.vsi>0?"+":""}${STATE.vsi.toLocaleString()}<span class="u"> fpm</span>`;
+  $("acDist").textContent=`${STATE.distNm.toLocaleString()} nm`;
+
+  // charts (downsampled per-minute series → fast, no crash)
+  const t0=start.clock||0;
+  const labels=pts.map(p=>hms(p.clock-t0));  // hh:mm:ss since departure
+  setLine(altChart,0,labels,pts.map(p=>p.alt));
+  setLine(spdChart,0,labels,pts.map(p=>p.gs));
+  setLine(oatChart,0,labels,pts.map(p=>p.oatC??null));
+  setLine(windChart,0,labels,pts.map(p=>p.windKt??null));
+
+  // feed the 3D view (flown[] is unwrapped lat/lon so the Pacific crossing stays continuous)
+  window.__data3D={ path: pts.map((p,i)=>({lat:flown[i][0],lon:flown[i][1],alt:p.alt||0})), plan };
+  if(window.update3D) window.update3D(window.__data3D);
+}
