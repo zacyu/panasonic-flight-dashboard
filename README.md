@@ -8,6 +8,9 @@ out to a public page so friends can follow the flight in real time.
 No external or paid flight API is involved — if the aircraft's Wi-Fi can't see it, neither can this
 dashboard.
 
+**Live demo:** https://flight-tracker.guguke.workers.dev/ — shows the flight live while one is in
+progress; between flights it waits for the next broadcast.
+
 > Built and tested against **United Wi-Fi** (Panasonic Avionics IFE). The endpoints are
 > United-specific; other carriers/IFE vendors would need different URLs and a different parser.
 
@@ -49,14 +52,14 @@ A few quirks worth knowing (documented inline where they matter):
 ### Architecture
 
 ```
-  ┌─────────────────┐   aircraft Wi-Fi    ┌──────────────────┐   public internet
+  ┌─────────────────┐   aircraft Wi-Fi    ┌──────────────────┐  public internet
   │  United Wi-Fi   │◄────────────────────│  uplink.py       │──────────────────┐
-  │  IFE endpoints  │  fetch + reduce      │  (onboard agent) │  POST /ingest    │
-  └─────────────────┘                      └──────────────────┘  (Bearer token)  │
-                                                                                  ▼
+  │  IFE endpoints  │  fetch + reduce     │  (onboard agent) │  POST /ingest    │
+  └─────────────────┘                     └──────────────────┘  (Bearer token)  │
+                                                                                ▼
                                                           ┌────────────────────────────┐
-   friends' browsers ──── GET /  +  GET /state ──────────►│  Cloudflare Worker + KV      │
-                                                          │  meta + immutable t0..tN     │
+   friends' browsers ──── GET /  +  GET /state ──────────►│  Cloudflare Worker + KV    │
+                                                          │  meta + immutable t0..tN   │
                                                           └────────────────────────────┘
 ```
 
