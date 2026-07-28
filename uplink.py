@@ -35,7 +35,7 @@ KKT = 0.539957  # kph -> kt
 # FLIFO reports only a current reading, so we accumulate one env sample per minute
 # (keyed by the track's `clock`) as the flight progresses, then bake it into that
 # minute's track point. Past minutes freeze; the viewer charts them over time.
-ENV_FIELDS = ("oatC", "windKt", "windDir", "asKt")
+ENV_FIELDS = ("oatC", "windKt", "windDir", "asKt", "gsKt")
 _env_by_clock = {}
 
 
@@ -67,6 +67,13 @@ def extract_env(flifo):
         env["windDir"] = wd
     if (asp := _kt(flifo.get("airSpeedKPH"), flifo.get("airSpeedMPH"))) is not None and 30 < asp < 800:
         env["asKt"] = asp
+    # FLIFO reports ground speed directly, and unlike airspeed its KPH and MPH
+    # fields agree (832 KPH / 517 MPH -> 449.2 kt both ways). Recording it per
+    # minute gives the viewer a real series instead of one differentiated from
+    # position. Same >30 kt guard as airspeed: FLIFO uses "0" as a no-data
+    # sentinel, and taxi speeds are better left to the computed fallback.
+    if (gsp := _kt(flifo.get("groundSpeedKPH"), flifo.get("groundSpeedMPH"))) is not None and 30 < gsp < 800:
+        env["gsKt"] = gsp
     return env
 
 

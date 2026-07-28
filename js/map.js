@@ -12,7 +12,7 @@ function reduceTrack(flight){
   const raw=(flight.trackList||[]).filter(p=>p&&p.latitude!=null&&p.longitude!=null)
     .map(p=>({lat:p.latitude,lon:p.longitude,clock:p.clock,heading:p.heading,
       alt:p.altitude==null?null:Math.round(p.altitude*af),
-      oatC:p.oatC,windKt:p.windKt,windDir:p.windDir,asKt:p.asKt}))
+      oatC:p.oatC,windKt:p.windKt,windDir:p.windDir,asKt:p.asKt,gsKt:p.gsKt}))
     .sort((a,b)=>(a.clock||0)-(b.clock||0));
   // cumulative distance over the full-resolution samples
   let cum=0; const byClock=new Map();
@@ -22,11 +22,18 @@ function reduceTrack(flight){
     byClock.set(raw[i].clock,raw[i]);   // keep last sample of each minute
   }
   const pts=[...byClock.values()].sort((a,b)=>a.clock-b.clock);
-  // per-minute ground speed (kt) and vertical speed (fpm)
+  /* Per-minute ground speed (kt) and vertical speed (fpm).
+     gsKt is FLIFO's own ground-speed reading, recorded per minute by the uplink —
+     prefer it. The differentiated value is only a fallback: it's the same quantity
+     (displacement over the ground per unit time — wind never enters it, so it is
+     ground speed, not airspeed) and it tracks FLIFO to within ~1 kt, but it
+     inherits any timing error in the position samples. Older flights and taxi
+     minutes have no gsKt, so the fallback stays. */
   for(let i=0;i<pts.length;i++){
-    if(i===0){pts[i].gs=null; pts[i].vs=null; continue;}
+    if(i===0){pts[i].gs=pts[i].gsKt!=null?Math.round(pts[i].gsKt):null; pts[i].vs=null; continue;}
     const dt=pts[i].clock-pts[i-1].clock;             // seconds
-    pts[i].gs = dt>0 ? Math.round((pts[i].cum-pts[i-1].cum)/(dt/3600)) : null;
+    pts[i].gsCalc = dt>0 ? Math.round((pts[i].cum-pts[i-1].cum)/(dt/3600)) : null;
+    pts[i].gs = pts[i].gsKt!=null ? Math.round(pts[i].gsKt) : pts[i].gsCalc;
     pts[i].vs = (dt>0 && pts[i].alt!=null && pts[i-1].alt!=null)
       ? Math.round((pts[i].alt-pts[i-1].alt)/(dt/60)) : null;
   }
@@ -93,14 +100,14 @@ function renderTrack(flight){
   const t0=start.clock||0;
   const labels=pts.map(p=>hms(p.clock-t0));  // hh:mm:ss since departure
   setLine(altChart,0,labels,pts.map(p=>p.alt));
-  /* Ground speed is differentiated from position, so any minute whose last sample
-     was captured part-way through reads low and throws the FOLLOWING minute high.
-     That happens at every uplink chunk boundary (CHUNK=30 pts = 30 min, sealed
-     while its final minute is still filling) and on the live trailing point — a
-     low/high pair every half hour. Mask them out of the chart only: p.gs stays raw
-     for the popups, the cockpit, and anything reading the snapshot. */
+  /* A differentiated point whose minute was captured part-way through reads low and
+     throws the FOLLOWING minute high — a spike pair at every uplink chunk boundary
+     (CHUNK=30 pts = 30 min, sealed while its final minute was still filling) and on
+     the live trailing point. Mask those out of the chart only; p.gs stays raw for
+     the popups, the cockpit and the snapshot. Points carrying a FLIFO-reported gsKt
+     are exempt: they can't have the artefact, so a real reading is never discarded. */
   const gsRaw=pts.map(p=>p.gs), gsBad=hampelMask(gsRaw);
-  setLine(spdChart,0,labels,gsRaw.map((v,i)=>gsBad[i]?null:v));
+  setLine(spdChart,0,labels,gsRaw.map((v,i)=>gsBad[i]&&pts[i].gsKt==null?null:v));
   setLine(oatChart,0,labels,pts.map(p=>p.oatC??null));
   setLine(windChart,0,labels,pts.map(p=>p.windKt??null));
 
