@@ -35,7 +35,7 @@ KKT = 0.539957  # kph -> kt
 # FLIFO reports only a current reading, so we accumulate one env sample per minute
 # (keyed by the track's `clock`) as the flight progresses, then bake it into that
 # minute's track point. Past minutes freeze; the viewer charts them over time.
-ENV_FIELDS = ("oatC", "windKt", "windDir", "asKt")
+ENV_FIELDS = ("oatC", "windKt", "windDir", "asKt", "gsKt")
 _env_by_clock = {}
 
 
@@ -67,6 +67,13 @@ def extract_env(flifo):
         env["windDir"] = wd
     if (asp := _kt(flifo.get("airSpeedKPH"), flifo.get("airSpeedMPH"))) is not None and 30 < asp < 800:
         env["asKt"] = asp
+    # FLIFO reports ground speed directly, and unlike airspeed its KPH and MPH
+    # fields agree with each other. Recording it per minute gives the viewer a real
+    # series instead of one differentiated from position. Same >30 kt guard as
+    # airspeed: FLIFO uses "0" as a no-data sentinel, and taxi speeds are better
+    # left to the computed fallback.
+    if (gsp := _kt(flifo.get("groundSpeedKPH"), flifo.get("groundSpeedMPH"))) is not None and 30 < gsp < 800:
+        env["gsKt"] = gsp
     return env
 
 
@@ -89,6 +96,9 @@ def build_ingest(acked_chunks):
     Returns (body, complete_chunks, total_points). complete_chunks only grows, so
     a sealed chunk's contents never change and is never re-sent after it's acked.
     """
+    # NB: the last point is always the minute currently in progress — reduce_points
+    # keeps the newest sub-sample seen so far, which moves as the minute fills. It
+    # must never end up inside a sealed chunk (see `complete` below).
     flifo, flight = fetch_state()
     pts = reduce_points(flight.get("trackList"))
     if pts:  # stamp the current minute with the live FLIFO env, then bake history in
@@ -96,7 +106,13 @@ def build_ingest(acked_chunks):
         for p in pts:
             if (env := _env_by_clock.get(p["clock"])):
                 p.update(env)
-    complete = len(pts) // CHUNK
+    # -1: exclude the in-progress last point, so a chunk is only sealed once every
+    # minute in it is final. Sealing at len(pts) // CHUNK froze the boundary minute
+    # part-way through, permanently: viewers differentiate position for ground speed,
+    # so that point read low and threw the next one high — a spike pair every CHUNK
+    # minutes. Any point that isn't last has a complete set of sub-samples upstream,
+    # which is what makes a sealed chunk genuinely reproducible.
+    complete = max(0, len(pts) - 1) // CHUNK
     tail = pts[complete * CHUNK:]
     chunks = {str(i): pts[i * CHUNK:(i + 1) * CHUNK] for i in range(acked_chunks, complete)}
     body = {

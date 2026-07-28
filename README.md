@@ -11,6 +11,8 @@ dashboard.
 **Live demo:** https://flight-tracker.guguke.workers.dev/ — shows the flight live while one is in
 progress; between flights it waits for the next broadcast.
 
+![Flight Tracker — live TPE→SFO flight: map, status panel, and altitude/speed/temp/wind profiles](docs/screenshot.png)
+
 > Built and tested against **United Wi-Fi** (Panasonic Avionics IFE). The endpoints are
 > United-specific; other carriers/IFE vendors would need different URLs and a different parser.
 

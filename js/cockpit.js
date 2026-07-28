@@ -120,7 +120,10 @@ function buildCockpit(){
 }
 function updateCockpit(){
   if(!INST) return;
-  const as=STATE.asKt, gs=STATE.gsKt!=null?STATE.gsKt:STATE.trackGs, alt=STATE.altFt;
+  // Both speeds prefer FLIFO's live reading and fall back to the track: ground speed
+  // differentiated from position, airspeed derived from the wind triangle.
+  const as=STATE.asKt!=null?STATE.asKt:STATE.trackAs;
+  const gs=STATE.gsKt!=null?STATE.gsKt:STATE.trackGs, alt=STATE.altFt;
   const prof=aircraftProfile(STATE.flifo); setAsiGauge(prof);
   INST.asi.update(as, as!=null&&as>prof.red);
   INST.alt.update(alt);
@@ -165,5 +168,10 @@ function updateCockpit(){
   $("dFpa").innerHTML=`${fpa>=0?"+":""}${fpa.toFixed(1)}<small> °</small>`;
   $("dUpd").textContent=STATE.lastClock?hhmm(STATE.lastClock):"—";
 
-  if(STATE.asKt!=null) setAirspeedRef(STATE.asKt);
+  // flifo.js paints these from FLIFO alone and leaves them "—" when it reports a
+  // sentinel; repaint with the resolved values so the strip agrees with the gauges.
+  if(STATE.asKt==null&&as!=null) $("cAs").innerHTML=`${Math.round(as)}<span class="u"> kt</span>`;
+  if(STATE.gsKt==null&&gs!=null) $("cGs").innerHTML=`${Math.round(gs)}<span class="u"> kt</span>`;
+
+  if(as!=null) setAirspeedRef(as);
 }
