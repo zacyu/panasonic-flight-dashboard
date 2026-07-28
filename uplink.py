@@ -68,10 +68,10 @@ def extract_env(flifo):
     if (asp := _kt(flifo.get("airSpeedKPH"), flifo.get("airSpeedMPH"))) is not None and 30 < asp < 800:
         env["asKt"] = asp
     # FLIFO reports ground speed directly, and unlike airspeed its KPH and MPH
-    # fields agree (832 KPH / 517 MPH -> 449.2 kt both ways). Recording it per
-    # minute gives the viewer a real series instead of one differentiated from
-    # position. Same >30 kt guard as airspeed: FLIFO uses "0" as a no-data
-    # sentinel, and taxi speeds are better left to the computed fallback.
+    # fields agree with each other. Recording it per minute gives the viewer a real
+    # series instead of one differentiated from position. Same >30 kt guard as
+    # airspeed: FLIFO uses "0" as a no-data sentinel, and taxi speeds are better
+    # left to the computed fallback.
     if (gsp := _kt(flifo.get("groundSpeedKPH"), flifo.get("groundSpeedMPH"))) is not None and 30 < gsp < 800:
         env["gsKt"] = gsp
     return env

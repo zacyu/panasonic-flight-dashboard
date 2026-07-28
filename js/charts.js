@@ -5,6 +5,7 @@ function setLine(chart,ds,labels,data){
   chart.update("none");
 }
 function setAirspeedRef(kt){
+  if(spdChart._hasAsSeries) return;   // a real per-minute series is charted; don't flatten it
   const labels=spdChart.data.labels;
   spdChart.data.datasets[1].data=labels.map(()=>kt);
   spdChart.update("none");
