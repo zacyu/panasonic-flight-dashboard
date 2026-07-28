@@ -33,6 +33,22 @@ function unwrap(coords){
   }
   return out;
 }
+/* Hampel filter: flag values sitting far outside their local median. The threshold
+   scales with the window's median absolute deviation, so a steady ramp (climb,
+   descent) passes untouched while an isolated spike doesn't; `floor` stops a
+   dead-quiet cruise window — where the MAD collapses to ~0 — from flagging
+   ordinary few-knot jitter. Returns a boolean mask, never mutates the input. */
+function hampelMask(v,k=4,nSig=3,floor=30){
+  const med=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;
+    return s.length%2?s[m]:(s[m-1]+s[m])/2;};
+  return v.map((x,i)=>{
+    if(x==null) return false;
+    const w=v.slice(Math.max(0,i-k),i+k+1).filter(n=>n!=null);
+    if(w.length<3) return false;
+    const m=med(w), mad=1.4826*med(w.map(n=>Math.abs(n-m)));
+    return Math.abs(x-m)>Math.max(nSig*mad,floor);
+  });
+}
 const pad=n=>String(n).padStart(2,"0");
 const hhmm=ts=>{const d=new Date(ts*1000);return pad(d.getUTCHours())+":"+pad(d.getUTCMinutes())+"Z";};
 const hms=sec=>{sec=Math.max(0,Math.round(sec));return pad(sec/3600|0)+":"+pad(sec/60%60|0)+":"+pad(sec%60);};

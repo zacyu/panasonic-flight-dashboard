@@ -93,7 +93,14 @@ function renderTrack(flight){
   const t0=start.clock||0;
   const labels=pts.map(p=>hms(p.clock-t0));  // hh:mm:ss since departure
   setLine(altChart,0,labels,pts.map(p=>p.alt));
-  setLine(spdChart,0,labels,pts.map(p=>p.gs));
+  /* Ground speed is differentiated from position, so any minute whose last sample
+     was captured part-way through reads low and throws the FOLLOWING minute high.
+     That happens at every uplink chunk boundary (CHUNK=30 pts = 30 min, sealed
+     while its final minute is still filling) and on the live trailing point — a
+     low/high pair every half hour. Mask them out of the chart only: p.gs stays raw
+     for the popups, the cockpit, and anything reading the snapshot. */
+  const gsRaw=pts.map(p=>p.gs), gsBad=hampelMask(gsRaw);
+  setLine(spdChart,0,labels,gsRaw.map((v,i)=>gsBad[i]?null:v));
   setLine(oatChart,0,labels,pts.map(p=>p.oatC??null));
   setLine(windChart,0,labels,pts.map(p=>p.windKt??null));
 
