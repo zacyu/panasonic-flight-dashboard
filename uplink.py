@@ -89,6 +89,9 @@ def build_ingest(acked_chunks):
     Returns (body, complete_chunks, total_points). complete_chunks only grows, so
     a sealed chunk's contents never change and is never re-sent after it's acked.
     """
+    # NB: the last point is always the minute currently in progress — reduce_points
+    # keeps the newest sub-sample seen so far, which moves as the minute fills. It
+    # must never end up inside a sealed chunk (see `complete` below).
     flifo, flight = fetch_state()
     pts = reduce_points(flight.get("trackList"))
     if pts:  # stamp the current minute with the live FLIFO env, then bake history in
@@ -96,7 +99,13 @@ def build_ingest(acked_chunks):
         for p in pts:
             if (env := _env_by_clock.get(p["clock"])):
                 p.update(env)
-    complete = len(pts) // CHUNK
+    # -1: exclude the in-progress last point, so a chunk is only sealed once every
+    # minute in it is final. Sealing at len(pts) // CHUNK froze the boundary minute
+    # part-way through, permanently: viewers differentiate position for ground speed,
+    # so that point read low and threw the next one high — a spike pair every CHUNK
+    # minutes. Any point that isn't last has a complete set of sub-samples upstream,
+    # which is what makes a sealed chunk genuinely reproducible.
+    complete = max(0, len(pts) - 1) // CHUNK
     tail = pts[complete * CHUNK:]
     chunks = {str(i): pts[i * CHUNK:(i + 1) * CHUNK] for i in range(acked_chunks, complete)}
     body = {
