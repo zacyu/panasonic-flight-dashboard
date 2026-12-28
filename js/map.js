@@ -75,7 +75,13 @@ function renderTrack(flight){
   }
 
   // unwrapped flown-track coordinates (continuous across the antimeridian)
-  const flown=unwrap(pts.map(p=>[p.lat,p.lon]));
+  let flown=unwrap(pts.map(p=>[p.lat,p.lon]));
+  // Keep flown on the same ±360° wrap copy as plan so trans-Pacific tracks never split across the map.
+  if(plan.length && flown.length){
+    const refLon=plan.reduce((s,c)=>s+c[1],0)/plan.length;
+    const shift=Math.round((refLon-flown[0][1])/360)*360;
+    if(shift) flown=flown.map(([la,lo])=>[la,lo+shift]);
+  }
   for(let i=0;i<pts.length-1;i++){
     L.polyline([flown[i],flown[i+1]],{color:altColor(pts[i+1].alt),weight:3,opacity:.9}).addTo(layer);
   }

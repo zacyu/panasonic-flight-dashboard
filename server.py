@@ -342,8 +342,8 @@ def _save_disk_track(flight_id, pts):
 
 
 def seed_panasonic_track(flight_id, track_list):
-    """Merge historical track points (e.g. from the Worker on uplink restart) into
-    the Panasonic accumulator for the matching flight_id."""
+    """Merge historical track points (e.g. from FR24 or the Worker on uplink
+    restart) into the Panasonic accumulator for the matching flight_id."""
     global _pana_flight_id
     if not flight_id or not track_list:
         return
@@ -351,6 +351,9 @@ def seed_panasonic_track(flight_id, track_list):
         if _pana_flight_id != flight_id:
             _pana_flight_id = flight_id
             _pana_track.clear()
+            for p in _load_disk_track(flight_id):
+                if p.get("clock") is not None and p.get("latitude") is not None and p.get("longitude") is not None:
+                    _pana_track[int(p["clock"])] = p
         for p in track_list:
             if not p or p.get("latitude") is None or p.get("longitude") is None or p.get("clock") is None:
                 continue
