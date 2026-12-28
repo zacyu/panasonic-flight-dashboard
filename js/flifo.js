@@ -9,16 +9,20 @@ function sanSpeed(kph,mph){
 }
 function renderFlifo(f){
   STATE.flifo=f;
+  if(f.sourceLabel && $("sourceLbl")) $("sourceLbl").textContent=f.sourceLabel;
   $("orig").textContent=f.originAirportCode||"—";
   $("dest").textContent=f.destinationAirportCode||"—";
   $("origCity").textContent=(f.originCityState||f.originCity||"").replace(/\s*\([^)]*\)/,"");
   $("destCity").textContent=(f.destinationCityState||f.destinationCity||"").replace(/\s*\([^)]*\)/,"");
-  $("fnum").textContent=`${f.airlineCode||"UA"} ${f.flightNumber||""}`;
+  $("fnum").textContent=`${f.airlineCode||""} ${f.flightNumber||""}`.trim()||"—";
   $("acType").textContent=f.aircraftModel||"—";
   $("acReg").textContent=f.tailNumber||"—";
-  $("oat").textContent=(f.airTemperatureC!=null?`${f.airTemperatureC}°C / ${f.airTemperatureF}°F`:"—");
+  const oatF=f.airTemperatureF!=null?f.airTemperatureF:(f.airTemperatureC!=null?Math.round(f.airTemperatureC*9/5+32):null);
+  $("oat").textContent=(f.airTemperatureC!=null?`${f.airTemperatureC}°C / ${oatF}°F`:"—");
   const wkt=sanSpeed(f.windSpeedKPH,f.windSpeedMPH);
-  $("wind").textContent=(f.windDirection&&wkt!=null?`${f.windDirection.trim()} ${Math.round(wkt)} kt`:"calm/—");
+  const wdir=(f.windDirection||"").trim();
+  $("wind").textContent=(wdir&&wkt!=null?`${wdir} ${Math.round(wkt)} kt`
+    : wdir&&f.windSpeedKPH==null&&f.windSpeedMPH==null?`${wdir} (— kt)`:"calm/—");
   $("depGate").textContent=[f.departureTerminal,f.departureGate].filter(Boolean).join(" · ").trim()||"—";
   $("arrGate").textContent=[f.arrivalTerminal,f.arrivalGate].filter(Boolean).join(" · ").trim()||"—";
   $("depSched").textContent=f.scheduledDepartureTimeOnly||"—";
@@ -36,7 +40,7 @@ function renderFlifo(f){
   $("cAlt").innerHTML=`${(STATE.altFt||0).toLocaleString()}<span class="u"> ft</span>`;
   $("cAs").innerHTML = STATE.asKt!=null?`${Math.round(STATE.asKt)}<span class="u"> kt</span>`:`—<span class="u"> kt</span>`;
   $("cGs").innerHTML = STATE.gsKt!=null?`${Math.round(STATE.gsKt)}<span class="u"> kt</span>`:`—<span class="u"> kt</span>`;
-  if(f.timeRemainingToDestination!=null) $("cToGo").innerHTML=`${f.timeRemainingToDestination}<span class="u"> min</span>`;
+  $("cToGo").innerHTML=f.timeRemainingToDestination!=null?`${f.timeRemainingToDestination}<span class="u"> min</span>`:`—<span class="u"> min</span>`;
 
   const total=+f.flightDurationMinutes||0, remain=+f.timeRemainingToDestination||0;
   const pct=total>0?clamp(100*(total-remain)/total,0,100):0;

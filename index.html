@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>UA Flight Tracker</title>
+<title>Flight Tracker</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
@@ -24,10 +24,11 @@
 
     <h3>Where the data comes from</h3>
     <p>Everything is pulled from the aircraft's own <b>in-flight entertainment / Wi-Fi system</b> — the
-      same onboard network passengers connect to. A small script onboard reads two of the IFE's internal
-      endpoints (FlightAware position tracks and the FLIFO status feed: altitude, airspeed, ground speed,
-      outside-air temperature, winds) and relays compact snapshots out to this page. No external flight
-      API or paid data source is involved; if the plane's Wi-Fi can't see it, neither can this dashboard.</p>
+      same onboard network passengers connect to. A small script onboard reads the IFE's internal
+      Panasonic Avionics telemetry feeds (either United Wi-Fi's FlightAware + FLIFO endpoints or the
+      standard Panasonic InFlight <code>flightdata/v2</code> stream used by carriers like ANA) and relays
+      compact snapshots out to this page. No external flight API or paid data source is involved; if the
+      plane's Wi-Fi can't see it, neither can this dashboard.</p>
     <p class="muted">Updates pause when the in-flight link drops and resume on reconnect; the last good
       reading stays on screen in the meantime.</p>
 
@@ -45,9 +46,9 @@
         data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)</li>
       <li>Country borders — <a href="https://www.naturalearthdata.com" target="_blank" rel="noopener">Natural Earth</a> (public domain)</li>
       <li>Globe imagery — NASA <a href="https://visibleearth.nasa.gov/collection/1484/blue-marble" target="_blank" rel="noopener">Blue Marble</a> (public domain)</li>
-      <li>Flight data — FlightAware &amp; FLIFO feeds, via United Wi-Fi's onboard IFE</li>
+      <li>Flight data — onboard Panasonic Avionics InFlight / FlightAware &amp; FLIFO feeds</li>
     </ul>
-    <p class="muted">A personal, non-commercial hobby project — not affiliated with or endorsed by United Airlines,
+    <p class="muted">A personal, non-commercial hobby project — not affiliated with or endorsed by any airline,
       Panasonic Avionics, or FlightAware.</p>
   </div>
 </div>
@@ -55,12 +56,12 @@
   <div>
     <h1><span class="dot" id="liveDot"></span>Flight Tracker
       <button class="infobtn" id="infoBtn" title="About this dashboard" aria-label="About">?</button></h1>
-    <div class="sub">United Wi-Fi · FlightAware <span id="fresh"></span></div>
+    <div class="sub"><span id="sourceLbl">Panasonic InFlight Wi-Fi</span> <span id="fresh"></span></div>
   </div>
 
   <div class="route">
     <div class="ap"><div class="code" id="orig">—</div><div class="city" id="origCity"></div></div>
-    <div class="mid"><div class="plane">✈</div><div class="num" id="fnum">UA —</div></div>
+    <div class="mid"><div class="plane">✈</div><div class="num" id="fnum">—</div></div>
     <div class="ap"><div class="code" id="dest">—</div><div class="city" id="destCity"></div></div>
   </div>
 
@@ -174,10 +175,10 @@
         </div>
       </div>
       <div class="cockpit-note">
-        Airspeed, altitude, temperature and wind are live FLIFO telemetry; heading and vertical speed are derived
-        from the FlightAware track. <b>Attitude (pitch/bank)</b> is estimated — the feed carries no inertial
-        data, so pitch shows flight-path angle and bank is inferred from turn rate. Mach is computed from TAS and
-        outside-air-temperature. United's airspeed reading is known to be noisy and is sanitized before display.
+        Altitude, speed, heading, temperature and wind come from the onboard Panasonic IFE telemetry (FLIFO /
+        <code>flightdata/v2</code>) and track fixes. <b>Attitude (pitch/bank)</b> is estimated — the feed carries
+        no inertial data, so pitch shows flight-path angle and bank is inferred from turn rate. Mach is computed
+        from TAS and outside-air temperature when airspeed is available.
       </div>
     </div>
   </div>

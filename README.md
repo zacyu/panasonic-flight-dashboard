@@ -13,8 +13,9 @@ progress; between flights it waits for the next broadcast.
 
 ![Flight Tracker — live TPE→SFO flight: map, status panel, and altitude/speed/temp/wind profiles](docs/screenshot.png)
 
-> Built and tested against **United Wi-Fi** (Panasonic Avionics IFE). The endpoints are
-> United-specific; other carriers/IFE vendors would need different URLs and a different parser.
+> Built and tested against **United Wi-Fi** and **ANA** (both on Panasonic Avionics IFE).
+> `server.py` and `uplink.py` auto-detect whichever onboard feed is reachable, or you can pick one
+> with `PROVIDER=united` / `PROVIDER=panasonic`.
 
 ---
 
@@ -34,22 +35,35 @@ progress; between flights it waits for the next broadcast.
 
 ## How it works
 
-Two United Wi-Fi endpoints (reachable only from the aircraft network) supply everything:
+Two Panasonic Avionics IFE backends are supported (auto-detected by default, reachable only from the
+aircraft network):
+
+### 1. United Wi-Fi (`www.unitedwifi.com`)
 
 | Source | Endpoint | Provides |
 | --- | --- | --- |
 | FlightAware track | `POST /flightaware/v1//graphql` (`flightById`) | per-minute lat/lon, altitude, heading, planned route |
 | FLIFO status | `GET /api/flight/portal/v1/flifo` | airspeed, ground speed, OAT, wind, gates, ETA, status |
 
+### 2. Generic Panasonic InFlight (`services.inflightpanasonic.aero` — ANA, etc.)
+
+| Source | Endpoint | Provides |
+| --- | --- | --- |
+| Live telemetry | `GET /inflight/services/flightdata/v2/flightdata` | 1 Hz lat/lon, altitude, ground speed, true heading, OAT, wind, takeoff time, flight/tail/type |
+| Airport lookup | `GET /inflight/services/airport_info/v1/multi_airport_info` | city names + origin/destination coordinates (for the great-circle route, distance, and ETA) |
+
 A few quirks worth knowing (documented inline where they matter):
 
-- The GraphQL proxy is **hard-scoped to the current aircraft** — `flightById(id:...)` ignores the id
-  and always returns *this* flight. You can't query other flights.
-- `clock` is quantized to whole minutes with ~5 sub-samples each, and `gs` is always null, so the
-  track is reduced to one point per minute and ground speed is recomputed from positions.
-- FLIFO's `airSpeedMPH` is biased high and disagrees with `airSpeedKPH`; the code prefers the
-  self-consistent **KPH** fields. Derived Mach still reads a little above the true cruise value
-  because the underlying airspeed telemetry is noisy — it's shown as approximate (`≈`).
+- **United:** the GraphQL proxy is hard-scoped to the current aircraft — `flightById(id:...)`
+  ignores the id and always returns *this* flight. `clock` is quantized to whole minutes with ~5
+  sub-samples each, and `gs` is always null, so the track is reduced to one point per minute.
+  FLIFO's `airSpeedMPH` is biased high and disagrees with `airSpeedKPH`, so the code prefers the
+  self-consistent **KPH** fields.
+- **Generic Panasonic (e.g. ANA):** `flightdata/v2` only reports the current 1 Hz state (no
+  pre-existing track history or planned route), so `server.py` and `uplink.py` accumulate per-minute
+  track points locally (cached in `/tmp` and re-seeded from the Worker on restart) and generate a
+  great-circle route + ETA from `airport_info`. Fields the airframe omits (such as airspeed/Mach,
+  wind speed, or gates) are left blank gracefully.
 
 ### Architecture
 
@@ -131,13 +145,14 @@ Routes served locally:
 
 - `GET /` — the dashboard (`index.html` + `styles.css` + `js/*.js`, served unbuilt)
 - `GET /state` — one assembled snapshot (FLIFO + reduced track), same shape the Worker returns
-- `GET /api/flifo`, `GET /api/track` — raw upstream passthroughs for poking at the data
+- `GET /api/flifo`, `GET /api/track`, `GET /api/panasonic` — raw/normalized upstream endpoints for poking at the data
 
 The viewer auto-refreshes `/state` every 30 s. Editing any source file and reloading is the whole dev
 loop — no build step locally. Off-aircraft, `/state` will error (the upstream isn't reachable) — use
 **Demo** mode in the UI to work on layout/visuals.
 
-`PORT` overrides the listen port (default `8777`).
+`PORT` overrides the listen port (default `8777`), and `PROVIDER` overrides auto-detection
+(`auto`, `united`, or `panasonic`).
 
 ---
 
@@ -192,6 +207,7 @@ re-seeds environmental history from the Worker so a restart doesn't lose the OAT
 | `INGEST_TOKEN` | *(required)* | must match the Worker's `INGEST_TOKEN` secret |
 | `PERIOD` | `30` | seconds between broadcasts |
 | `CHUNK` | `30` | per-minute points per immutable chunk |
+| `PROVIDER` | `auto` | `auto`, `united`, or `panasonic` |
 
 ---
 

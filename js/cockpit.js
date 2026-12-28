@@ -161,7 +161,8 @@ function updateCockpit(){
   $("dMach").innerHTML=mach!=null?`≈${mach.toFixed(2)}`:"—";  // approx: FLIFO airspeed runs high
   $("dTas").innerHTML=as!=null?`${Math.round(as)}<small> kt</small>`:"—";
   $("dOat").innerHTML=STATE.oatC!=null?`${STATE.oatC}<small> °C</small>`:"—";
-  $("dWind").textContent=STATE.windKt!=null?`${STATE.windDir} ${Math.round(STATE.windKt)} kt`:"—";
+  $("dWind").textContent=STATE.windKt!=null?`${STATE.windDir} ${Math.round(STATE.windKt)} kt`
+    :(STATE.windDir?`${STATE.windDir} — kt`:"—");
   $("dPos").textContent=STATE.lat!=null?`${STATE.lat.toFixed(2)}, ${STATE.lon.toFixed(2)}`:"—";
   const hw=(as!=null&&gs!=null)?Math.round(as-gs):null;   // +head, -tail
   $("dHwind").innerHTML=hw!=null?`${hw>=0?"+":""}${hw}<small> kt ${hw>=0?"head":"tail"}</small>`:"—";

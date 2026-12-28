@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Onboard uplink agent: poll the United Wi-Fi endpoints and broadcast the flight
-to the public Cloudflare Worker so friends can watch the flight over the internet.
+"""Onboard uplink agent: poll the aircraft Wi-Fi endpoints (United Wi-Fi or
+generic Panasonic InFlight) and broadcast the flight to the public Cloudflare
+Worker so friends can watch the flight over the internet.
 
 This is the only process that touches both networks (aircraft Wi-Fi + public
 internet). It PUSHES; the Worker holds the data, so the public page stays up even
@@ -12,7 +13,7 @@ chunk is full it never changes, so we upload it once; each cycle we send only th
 chunks the Worker doesn't have yet, plus the live tail (the still-growing last
 partial chunk) and FLIFO. The Worker reassembles the full track on /state.
 
-Run (after deploying the Worker — see cf/README):
+Run (after deploying the Worker — see README):
     INGEST_URL=https://flight-tracker.<acct>.workers.dev/ingest \
     INGEST_TOKEN=<your-secret> \
     uv run python uplink.py
@@ -22,7 +23,13 @@ import os
 import re
 import time
 
-from server import fetch_state, reduce_points, upstream
+from server import (
+    detect_provider,
+    fetch_state,
+    reduce_points,
+    seed_panasonic_track,
+    upstream,
+)
 
 INGEST_URL = os.environ["INGEST_URL"]
 STATE_URL = INGEST_URL.rsplit("/ingest", 1)[0] + "/state"
@@ -37,6 +44,7 @@ KKT = 0.539957  # kph -> kt
 # minute's track point. Past minutes freeze; the viewer charts them over time.
 ENV_FIELDS = ("oatC", "windKt", "windDir", "asKt", "gsKt")
 _env_by_clock = {}
+_seeded_flight_id = None
 
 
 def _num(v):
@@ -77,17 +85,29 @@ def extract_env(flifo):
     return env
 
 
-def seed_env_from_worker():
-    """On startup, recover the per-minute env history already stored on the Worker
-    so a restart doesn't drop the environmental series for past minutes."""
+def seed_from_worker(flight_id):
+    """On startup (or flight change), recover prior per-minute env history — and
+    for Panasonic, the accumulated track — already stored on the Worker for this
+    exact flight_id so a restart doesn't lose past minutes."""
+    global _seeded_flight_id
+    if not flight_id or _seeded_flight_id == flight_id:
+        return
+    _seeded_flight_id = flight_id
+    _env_by_clock.clear()
     try:
         state = json.loads(upstream(STATE_URL))
     except Exception:
         return
-    for p in (state.get("flight") or {}).get("trackList") or []:
+    remote_flight = state.get("flight") or {}
+    if remote_flight.get("id") != flight_id:
+        return  # different flight on the Worker — start clean
+    track = remote_flight.get("trackList") or []
+    for p in track:
         env = {k: p[k] for k in ENV_FIELDS if p.get(k) is not None}
         if env and p.get("clock") is not None:
             _env_by_clock[p["clock"]] = env
+    if detect_provider() == "panasonic":
+        seed_panasonic_track(flight_id, track)
 
 
 def build_ingest(acked_chunks):
@@ -100,6 +120,11 @@ def build_ingest(acked_chunks):
     # keeps the newest sub-sample seen so far, which moves as the minute fills. It
     # must never end up inside a sealed chunk (see `complete` below).
     flifo, flight = fetch_state()
+    fid = flight.get("id")
+    if fid and _seeded_flight_id != fid:
+        seed_from_worker(fid)
+        if detect_provider() == "panasonic":
+            flifo, flight = fetch_state()
     pts = reduce_points(flight.get("trackList"))
     if pts:  # stamp the current minute with the live FLIFO env, then bake history in
         _env_by_clock[pts[-1]["clock"]] = extract_env(flifo)
@@ -115,10 +140,13 @@ def build_ingest(acked_chunks):
     complete = max(0, len(pts) - 1) // CHUNK
     tail = pts[complete * CHUNK:]
     chunks = {str(i): pts[i * CHUNK:(i + 1) * CHUNK] for i in range(acked_chunks, complete)}
+    flight_meta = {"id": fid, "planList": flight.get("planList")}
+    if flight.get("takeoffClock"):
+        flight_meta["takeoffClock"] = flight["takeoffClock"]
     body = {
         "ts": int(time.time()),
         "flifo": flifo,
-        "flight": {"id": flight.get("id"), "planList": flight.get("planList")},
+        "flight": flight_meta,
         "tail": tail,
         "chunks": chunks,
         "chunkCount": complete,
@@ -152,7 +180,10 @@ def push(body):
 
 if __name__ == "__main__":
     print(f"Uplink → {INGEST_URL} every {PERIOD}s, {CHUNK}-pt chunks (Ctrl-C to stop)")
-    seed_env_from_worker()  # recover env history so a restart doesn't lose it
+    try:
+        print(f"Detected provider: {detect_provider()}")
+    except Exception as e:
+        print(f"Provider detection deferred ({e})")
     acked = 0  # chunks the Worker has confirmed; re-seeds from 0 on restart
     while True:
         try:

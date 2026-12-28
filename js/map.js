@@ -103,10 +103,12 @@ function renderTrack(flight){
 
   $("cHdg").innerHTML=`${last.heading??"—"}<span class="u">°</span>`;
   $("cVs").innerHTML=`${STATE.vsi>0?"+":""}${STATE.vsi.toLocaleString()}<span class="u"> fpm</span>`;
-  $("acDist").textContent=`${STATE.distNm.toLocaleString()} nm`;
+  const flownEst=STATE.flifo?.distanceFlownNm;
+  $("acDist").textContent=(flownEst&&flownEst>STATE.distNm)
+    ? `~${flownEst.toLocaleString()} nm` : `${STATE.distNm.toLocaleString()} nm`;
 
   // charts (downsampled per-minute series → fast, no crash)
-  const t0=start.clock||0;
+  const t0=(flight.takeoffClock&&flight.takeoffClock<=start.clock)?flight.takeoffClock:(start.clock||0);
   const labels=pts.map(p=>hms(p.clock-t0));  // hh:mm:ss since departure
   setLine(altChart,0,labels,pts.map(p=>p.alt));
   /* A differentiated point whose minute was captured part-way through reads low and
