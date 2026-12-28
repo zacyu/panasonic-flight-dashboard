@@ -19,6 +19,7 @@ import re
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +33,18 @@ PANASONIC_BASE = os.environ.get(
 ).rstrip("/")
 PANA_FLIGHTDATA = f"{PANASONIC_BASE}/inflight/services/flightdata/v2/flightdata"
 PANA_AIRPORTS = f"{PANASONIC_BASE}/inflight/services/airport_info/v1/multi_airport_info"
+
+FR24_ENABLED = os.environ.get("FR24", "1").strip().lower() not in ("0", "false", "no", "off")
+FR24_REFRESH = int(os.environ.get("FR24_REFRESH", "120"))  # seconds between FR24 metadata refreshes
+FR24_SEARCH = "https://www.flightradar24.com/v1/search/web/find"
+FR24_DETAIL = "https://data-live.flightradar24.com/clickhandler/"
+FR24_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json",
+}
 
 PROVIDER = os.environ.get("PROVIDER", "auto").strip().lower()
 SAMPLE_PERIOD = int(os.environ.get("SAMPLE_PERIOD", "20"))  # Panasonic track sampler
@@ -60,6 +73,14 @@ _airport_cache = {}
 _track_lock = threading.Lock()
 _pana_flight_id = None
 _pana_track = {}  # minute-quantized clock -> point dict
+_fr24_lock = threading.Lock()
+_fr24_state = {
+    "flight_id": None,
+    "fr24_id": None,
+    "last_fetch": 0.0,
+    "backfilled": False,
+    "data": None,
+}
 
 
 def upstream(url, data=None, retries=4, extra_headers=None, timeout=20):
@@ -166,6 +187,101 @@ def _parse_utc_iso(s):
 
 def _fmt_utc_hm(ts):
     return time.strftime("%H:%MZ", time.gmtime(ts))
+
+
+def _fmt_local_hm(ts, offset_sec=None, abbr=None):
+    if ts is None:
+        return None
+    if offset_sec is None:
+        return _fmt_utc_hm(ts)
+    hm = time.strftime("%H:%M", time.gmtime(ts + offset_sec))
+    return f"{hm} {abbr}" if abbr else hm
+
+
+def _fetch_fr24(flight_id, tail, flight_num, dep_iata, dest_iata):
+    """Optionally enrich a Panasonic flight with Flightradar24 historical trail,
+    gates, and scheduled/estimated times. Best-effort: never raises."""
+    if not FR24_ENABLED or not flight_id:
+        return None
+    now = time.time()
+    with _fr24_lock:
+        if _fr24_state["flight_id"] != flight_id:
+            _fr24_state.update(
+                flight_id=flight_id, fr24_id=None, last_fetch=0.0,
+                backfilled=False, data=None,
+            )
+        cached = _fr24_state["data"]
+        interval = FR24_REFRESH if cached else 30
+        if now - _fr24_state["last_fetch"] < interval:
+            return cached
+        _fr24_state["last_fetch"] = now
+        fr24_id = _fr24_state["fr24_id"]
+        already_backfilled = _fr24_state["backfilled"]
+
+    try:
+        if not fr24_id:
+            queries = [q for q in (tail, flight_num) if q]
+            for q in queries:
+                url = f"{FR24_SEARCH}?query={urllib.parse.quote(q)}&limit=5"
+                res = json.loads(upstream(url, retries=1, extra_headers=FR24_HEADERS, timeout=6))
+                live = [r for r in (res.get("results") or []) if r.get("type") == "live"]
+                if not live:
+                    continue
+                # Prefer exact tail/callsign/route match
+                def _score(r):
+                    d = r.get("detail") or {}
+                    s = 0
+                    if tail and (d.get("reg") or "").upper() == tail.upper():
+                        s += 4
+                    if flight_num and (d.get("callsign") or "").upper() == flight_num.upper():
+                        s += 3
+                    if dep_iata and (d.get("schd_from") or "").upper() == dep_iata.upper():
+                        s += 2
+                    if dest_iata and (d.get("schd_to") or "").upper() == dest_iata.upper():
+                        s += 2
+                    return s
+                live.sort(key=_score, reverse=True)
+                fr24_id = live[0].get("id")
+                if fr24_id:
+                    break
+        if not fr24_id:
+            return cached
+
+        detail = json.loads(
+            upstream(f"{FR24_DETAIL}?flight={urllib.parse.quote(str(fr24_id))}",
+                     retries=2, extra_headers=FR24_HEADERS, timeout=8)
+        )
+    except Exception:
+        return cached
+
+    trail = detail.get("trail") or []
+    if trail and not already_backfilled:
+        pts = []
+        for p in reversed(trail):  # FR24 returns newest-first
+            lat, lng, ts = _num(p.get("lat")), _num(p.get("lng")), _num(p.get("ts"))
+            if None in (lat, lng, ts):
+                continue
+            pt = {
+                "latitude": round(lat, 6),
+                "longitude": round(lng, 6),
+                "clock": (int(ts) // 60) * 60,
+                "heading": int(round(float(p["hd"]))) if _num(p.get("hd")) is not None else None,
+                "altitude": int(round(float(p["alt"]))) if _num(p.get("alt")) is not None else None,
+            }
+            spd = _num(p.get("spd"))
+            if spd is not None and 30 < spd < 800:
+                pt["gsKt"] = round(spd, 1)
+            pts.append(pt)
+        if pts:
+            seed_panasonic_track(flight_id, pts)
+            already_backfilled = True
+
+    with _fr24_lock:
+        if _fr24_state["flight_id"] == flight_id:
+            _fr24_state["fr24_id"] = fr24_id
+            _fr24_state["data"] = detail
+            _fr24_state["backfilled"] = already_backfilled
+    return detail
 
 
 def _split_flight_num(raw):
@@ -351,17 +467,27 @@ def _fetch_panasonic_state():
     dep_ap, dest_ap = _fetch_airports(dep_icao, dest_icao)
 
     airline, fnum = _split_flight_num(data.get("flight_number"))
+    tail = (data.get("tail_number") or "").strip()
     flight_id = data.get("flight_id") or f"{airline}{fnum}-{dep_icao}-{dest_icao}"
+
+    # Best-effort FR24 backfill (full flown track since takeoff + gates/schedule/ETA)
+    fr24 = _fetch_fr24(flight_id, tail, (data.get("flight_number") or "").strip(), dep_iata, dest_iata)
+    fr_ap = (fr24 or {}).get("airport") or {}
+    fr_orig = fr_ap.get("origin") or {}
+    fr_dest = fr_ap.get("destination") or {}
+    fr_time = (fr24 or {}).get("time") or {}
 
     cur = data.get("current_coordinates") or {}
     lat, lon = _num(cur.get("latitude")), _num(cur.get("longitude"))
 
     dep_c = data.get("departure_coordinates") or {}
     dest_c = data.get("destination_coordinates") or {}
-    dep_lat = _num(dep_c.get("latitude")) if dep_c.get("latitude") is not None else dep_ap.get("lat")
-    dep_lon = _num(dep_c.get("longitude")) if dep_c.get("longitude") is not None else dep_ap.get("lon")
-    dest_lat = _num(dest_c.get("latitude")) if dest_c.get("latitude") is not None else dest_ap.get("lat")
-    dest_lon = _num(dest_c.get("longitude")) if dest_c.get("longitude") is not None else dest_ap.get("lon")
+    fr_op = fr_orig.get("position") or {}
+    fr_dp = fr_dest.get("position") or {}
+    dep_lat = _num(dep_c.get("latitude")) if dep_c.get("latitude") is not None else (dep_ap.get("lat") if dep_ap.get("lat") is not None else _num(fr_op.get("latitude")))
+    dep_lon = _num(dep_c.get("longitude")) if dep_c.get("longitude") is not None else (dep_ap.get("lon") if dep_ap.get("lon") is not None else _num(fr_op.get("longitude")))
+    dest_lat = _num(dest_c.get("latitude")) if dest_c.get("latitude") is not None else (dest_ap.get("lat") if dest_ap.get("lat") is not None else _num(fr_dp.get("latitude")))
+    dest_lon = _num(dest_c.get("longitude")) if dest_c.get("longitude") is not None else (dest_ap.get("lon") if dest_ap.get("lon") is not None else _num(fr_dp.get("longitude")))
 
     alt_ft = _num(data.get("altitude_feet"))
     gs_kt = _num(data.get("ground_speed_knots"))
@@ -380,11 +506,6 @@ def _fetch_panasonic_state():
     airborne = (wow is False) or (data.get("weight_on_wheels_state") == "air") or (
         wow is None and (alt_ft or 0) > 500
     )
-    phase = (data.get("flight_phase") or "").strip().replace("_", " ")
-    if airborne:
-        status = f"In Flight - {phase.title()}" if phase and "unknown" not in phase.lower() else "In Flight"
-    else:
-        status = "On Ground"
 
     # Great-circle route + distance / ETA fallback when the IFE lacks airport coords
     plan_list = []
@@ -398,8 +519,13 @@ def _fetch_panasonic_state():
     if None not in (lat, lon, dep_lat, dep_lon):
         flown_nm = _haversine_nm(dep_lat, dep_lon, lat, lon)
 
-    takeoff_ts = _parse_utc_iso(data.get("takeoff_time_utc"))
-    eta_ts = _parse_utc_iso(data.get("estimated_arrival_time_utc"))
+    sched_dep = _num((fr_time.get("scheduled") or {}).get("departure"))
+    sched_arr = _num((fr_time.get("scheduled") or {}).get("arrival"))
+    real_dep = _num((fr_time.get("real") or {}).get("departure"))
+    fr_eta = _num((fr_time.get("estimated") or {}).get("arrival")) or _num((fr_time.get("other") or {}).get("eta"))
+
+    takeoff_ts = _parse_utc_iso(data.get("takeoff_time_utc")) or real_dep
+    eta_ts = _parse_utc_iso(data.get("estimated_arrival_time_utc")) or fr_eta
 
     remain_min = _num(data.get("time_to_destination_minutes"))
     if remain_min is not None and remain_min > 0:
@@ -415,10 +541,29 @@ def _fetch_panasonic_state():
         eta_ts = now + remain_min * 60
 
     duration_min = None
-    if takeoff_ts and remain_min is not None and now >= takeoff_ts:
+    if takeoff_ts and eta_ts and eta_ts > takeoff_ts:
+        duration_min = int(round((eta_ts - takeoff_ts) / 60.0))
+    elif takeoff_ts and remain_min is not None and now >= takeoff_ts:
         duration_min = int(round((now - takeoff_ts) / 60.0)) + remain_min
     elif flown_nm is not None and rem_nm is not None and gs_kt and gs_kt > 100:
         duration_min = int(round(((flown_nm + rem_nm) / gs_kt) * 60.0))
+
+    phase = (data.get("flight_phase") or "").strip().replace("_", " ")
+    if airborne:
+        if sched_arr and eta_ts:
+            diff_min = int(round((sched_arr - eta_ts) / 60.0))
+            if diff_min >= 2:
+                status = f"In Flight - Estimated to Arrive {diff_min} Minutes Early"
+            elif diff_min <= -2:
+                status = f"In Flight - Estimated to Arrive {-diff_min} Minutes Late"
+            else:
+                status = "In Flight - Estimated to Arrive On Time"
+        elif phase and "unknown" not in phase.lower():
+            status = f"In Flight - {phase.title()}"
+        else:
+            status = "In Flight"
+    else:
+        status = "On Ground"
 
     # Accumulate minute-quantized track point (with live env baked in)
     pt = None
@@ -442,7 +587,16 @@ def _fetch_panasonic_state():
             pt["asKt"] = as_kt
     track_pts = _record_panasonic_point(flight_id, pt)
 
-    source_lbl = f"Panasonic InFlight · {airline}" if airline else "Panasonic InFlight"
+    orig_tz = fr_orig.get("timezone") or {}
+    dest_tz = fr_dest.get("timezone") or {}
+    orig_info = fr_orig.get("info") or {}
+    dest_info = fr_dest.get("info") or {}
+    fr_model = (((fr24 or {}).get("aircraft") or {}).get("model") or {}).get("text")
+
+    if fr24:
+        source_lbl = "Panasonic InFlight · FR24"
+    else:
+        source_lbl = f"Panasonic InFlight · {airline}" if airline else "Panasonic InFlight"
     flifo = {
         "source": "panasonic",
         "sourceLabel": source_lbl,
@@ -450,10 +604,10 @@ def _fetch_panasonic_state():
         "flightNumber": fnum,
         "originAirportCode": dep_iata,
         "destinationAirportCode": dest_iata,
-        "originCity": dep_ap.get("city") or dep_icao,
-        "destinationCity": dest_ap.get("city") or dest_icao,
-        "aircraftModel": data.get("aircraft_type") or "",
-        "tailNumber": data.get("tail_number") or "",
+        "originCity": dep_ap.get("city") or (fr_op.get("region") or {}).get("city") or dep_icao,
+        "destinationCity": dest_ap.get("city") or (fr_dp.get("region") or {}).get("city") or dest_icao,
+        "aircraftModel": fr_model or data.get("aircraft_type") or "",
+        "tailNumber": tail,
         "flightStatus": status,
         "altitudeFt": str(int(round(alt_ft))) if alt_ft is not None else None,
         "groundSpeedKPH": round(gs_kt / KKT, 1) if gs_kt is not None else None,
@@ -462,8 +616,14 @@ def _fetch_panasonic_state():
         "airTemperatureF": round(oat_c * 9 / 5 + 32) if oat_c is not None else None,
         "windSpeedKPH": round(wind_kt / KKT, 1) if wind_kt is not None else None,
         "windDirection": wind_dir,
-        "actualDepartureTimeOnly": _fmt_utc_hm(takeoff_ts) if takeoff_ts else None,
-        "estimatedArrivalTimeOnly": _fmt_utc_hm(eta_ts) if eta_ts else None,
+        "departureTerminal": f"T{orig_info['terminal']}" if orig_info.get("terminal") else None,
+        "departureGate": orig_info.get("gate"),
+        "arrivalTerminal": f"T{dest_info['terminal']}" if dest_info.get("terminal") else None,
+        "arrivalGate": dest_info.get("gate"),
+        "scheduledDepartureTimeOnly": _fmt_local_hm(sched_dep, orig_tz.get("offset"), orig_tz.get("abbr")),
+        "actualDepartureTimeOnly": _fmt_local_hm(takeoff_ts, orig_tz.get("offset"), orig_tz.get("abbr")),
+        "scheduledArrivalTimeOnly": _fmt_local_hm(sched_arr, dest_tz.get("offset"), dest_tz.get("abbr")),
+        "estimatedArrivalTimeOnly": _fmt_local_hm(eta_ts, dest_tz.get("offset"), dest_tz.get("abbr")),
         "timeRemainingToDestination": remain_min,
         "flightDurationMinutes": duration_min,
         "distanceFlownNm": int(round(flown_nm)) if flown_nm is not None else None,

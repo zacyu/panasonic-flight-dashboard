@@ -1,7 +1,20 @@
 // map.js — Leaflet map init + flown/planned track rendering. Needs util.js.
 // ---- map ----
 const map=L.map("map",{zoomControl:true,attributionControl:false}).setView([39,-98],4);
-L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",{maxZoom:19,subdomains:"abcd"}).addTo(map);
+const esriRef=()=>L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",{maxZoom:16});
+const basemaps={
+  "Dark": L.layerGroup([
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",{maxZoom:16}),
+    esriRef(),
+  ]),
+  "Satellite": L.layerGroup([
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",{maxZoom:18}),
+    esriRef(),
+  ]),
+  "OSM": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19}),
+};
+basemaps["Dark"].addTo(map);
+L.control.layers(basemaps,null,{position:"topright"}).addTo(map);
 layer=L.layerGroup().addTo(map);
 /* Collapse the track to ONE entry per unique clock (timestamps are minute-quantized
    with several sub-samples sharing a clock). This both de-noises the path and lets us

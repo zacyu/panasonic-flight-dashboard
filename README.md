@@ -62,8 +62,9 @@ A few quirks worth knowing (documented inline where they matter):
 - **Generic Panasonic (e.g. ANA):** `flightdata/v2` only reports the current 1 Hz state (no
   pre-existing track history or planned route), so `server.py` and `uplink.py` accumulate per-minute
   track points locally (cached in `/tmp` and re-seeded from the Worker on restart) and generate a
-  great-circle route + ETA from `airport_info`. Fields the airframe omits (such as airspeed/Mach,
-  wind speed, or gates) are left blank gracefully.
+  great-circle route + ETA from `airport_info`. When internet is available (disable with `FR24=0`),
+  it also backfills the flown track since takeoff plus gates/schedule/ETA from Flightradar24's
+  public feed while continuing to stamp live onboard OAT, wind, and 1 Hz position on new minutes.
 
 ### Architecture
 
@@ -228,7 +229,7 @@ re-seeds environmental history from the Worker so a restart doesn't lose the OAT
 - [Chart.js](https://www.chartjs.org) (MIT) — profile charts
 - [three.js](https://threejs.org) (MIT) and [three-globe](https://github.com/vasturiano/three-globe)
   (MIT) — 3D globe and path
-- Map tiles © [CARTO](https://carto.com/attributions), data ©
+- Map tiles — [Esri](https://www.esri.com) (Dark Gray Canvas / World Imagery) &
   [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL)
 - Country borders — [Natural Earth](https://www.naturalearthdata.com) (public domain)
 - Globe imagery — NASA [Blue Marble](https://visibleearth.nasa.gov/collection/1484/blue-marble)
